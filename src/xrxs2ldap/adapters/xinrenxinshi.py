@@ -15,6 +15,8 @@ from xrxs2ldap.models import Department, Employee, HrSnapshot
 
 
 class XinrenxinshiAdapter(HrAdapter):
+    SYNC_EMPLOYEE_STATUSES = (0, 1)
+
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.session = requests.Session()
@@ -35,28 +37,29 @@ class XinrenxinshiAdapter(HrAdapter):
         employees: list[Employee] = []
         seen_ids: set[str] = set()
 
-        page_no = 0
-        while True:
-            payload = {
-                "pageNo": page_no,
-                "pageSize": 100,
-                "fetchChild": 1,
-                "status": 0,
-                "timestamp": self._timestamp_ms(),
-            }
-            response = self._post_json("/v5/employee/list", payload)
-            page = response if isinstance(response, dict) else {}
-            result = page.get("result") or []
-            for item in result:
-                employee = self._map_employee(item)
-                if employee.id in seen_ids:
-                    continue
-                seen_ids.add(employee.id)
-                employees.append(employee)
+        for status in self.SYNC_EMPLOYEE_STATUSES:
+            page_no = 0
+            while True:
+                payload = {
+                    "pageNo": page_no,
+                    "pageSize": 100,
+                    "fetchChild": 1,
+                    "status": status,
+                    "timestamp": self._timestamp_ms(),
+                }
+                response = self._post_json("/v5/employee/list", payload)
+                page = response if isinstance(response, dict) else {}
+                result = page.get("result") or []
+                for item in result:
+                    employee = self._map_employee(item)
+                    if employee.id in seen_ids:
+                        continue
+                    seen_ids.add(employee.id)
+                    employees.append(employee)
 
-            if not page.get("hasMore"):
-                break
-            page_no += 1
+                if not page.get("hasMore"):
+                    break
+                page_no += 1
 
         return employees
 

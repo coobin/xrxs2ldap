@@ -105,6 +105,8 @@ class LdapSyncService:
             dn = match.dn
             if dn is not None and dn in claimed_dns:
                 dn = None
+            if dn is None and not employee.active:
+                continue
 
             existing_entry = existing.by_dn.get(dn) if dn is not None else None
             uid = self._resolve_employee_uid(
