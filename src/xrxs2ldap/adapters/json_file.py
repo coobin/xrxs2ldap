@@ -43,6 +43,7 @@ class JsonFileAdapter(HrAdapter):
                 last_name=item.get("last_name"),
                 phone=item.get("phone"),
                 active=bool(item.get("active", True)),
+                regular_status=item.get("regular_status"),
             )
             for item in payload.get("employees", [])
         ]

@@ -24,6 +24,8 @@ class Employee:
     last_name: str | None = None
     phone: str | None = None
     active: bool = True
+    # 转正状态：薪人薪事「转正状态」字段，如「已转正」/「未转正」
+    regular_status: str | None = None
 
 
 @dataclass(slots=True)

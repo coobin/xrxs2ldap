@@ -257,6 +257,9 @@ class LdapSyncService:
             attrs["ou"] = [self._department_rdn_value(employee.department_id)]
         if employee.title:
             attrs["title"] = [employee.title]
+        if employee.regular_status:
+            # 转正状态写入 businessCategory（inetOrgPerson 标准属性，无需扩展 schema）
+            attrs["businessCategory"] = [employee.regular_status]
         if employee.phone:
             attrs["telephoneNumber"] = [employee.phone]
         if employee.manager_employee_id:

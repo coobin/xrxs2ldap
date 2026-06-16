@@ -45,7 +45,8 @@
 - `telephoneNumber`
 - `employeeNumber`
 - `departmentNumber`
-- `employeeType`
+- `employeeType`（在职=`active` / 离职=`inactive`）
+- `businessCategory`（转正状态，薪人薪事「转正状态」字段，如 `已转正` / `未转正`）
 - `manager`
 
 部门组条目使用 `posixGroup`，当前写入：

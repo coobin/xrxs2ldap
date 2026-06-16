@@ -97,6 +97,7 @@ class XinrenxinshiAdapter(HrAdapter):
             last_name=None,
             phone=phone,
             active=int(item.get("status", 0)) == 0,
+            regular_status=self._optional_str(fields.get("转正状态")),
         )
 
     def _guess_title(self, fields: dict) -> str | None:
