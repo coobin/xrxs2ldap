@@ -262,6 +262,8 @@ class LdapSyncService:
             attrs["businessCategory"] = [employee.regular_status]
         if employee.phone:
             attrs["telephoneNumber"] = [employee.phone]
+        if employee.resign_date:
+            attrs["description"] = [f"resign:{employee.resign_date}"]
         if employee.manager_employee_id:
             manager = by_employee_id.get(employee.manager_employee_id)
             if manager:

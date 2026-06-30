@@ -85,6 +85,11 @@ class XinrenxinshiAdapter(HrAdapter):
         title = self._guess_title(fields)
         phone = self._optional_str(fields.get("联系手机")) or self._optional_str(item.get("mobile"))
 
+        resign_date = (
+            self._optional_str(fields.get("离职日期"))
+            or self._optional_str(fields.get("最后工作日"))
+        )
+
         return Employee(
             id=employee_id,
             username=username,
@@ -98,6 +103,7 @@ class XinrenxinshiAdapter(HrAdapter):
             phone=phone,
             active=int(item.get("status", 0)) == 0,
             regular_status=self._optional_str(fields.get("转正状态")),
+            resign_date=resign_date,
         )
 
     def _guess_title(self, fields: dict) -> str | None:

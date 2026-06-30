@@ -26,6 +26,8 @@ class Employee:
     active: bool = True
     # 转正状态：薪人薪事「转正状态」字段，如「已转正」/「未转正」
     regular_status: str | None = None
+    # 离职日期：薪人薪事「离职日期」字段，格式 YYYY-MM-DD
+    resign_date: str | None = None
 
 
 @dataclass(slots=True)
