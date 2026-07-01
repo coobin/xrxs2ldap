@@ -89,6 +89,7 @@ class XinrenxinshiAdapter(HrAdapter):
             self._optional_str(fields.get("离职日期"))
             or self._optional_str(fields.get("最后工作日"))
         )
+        entry_date = self._optional_str(item.get("entryDate"))
 
         return Employee(
             id=employee_id,
@@ -104,6 +105,7 @@ class XinrenxinshiAdapter(HrAdapter):
             active=int(item.get("status", 0)) == 0,
             regular_status=self._optional_str(fields.get("转正状态")),
             resign_date=resign_date,
+            entry_date=entry_date,
         )
 
     def _guess_title(self, fields: dict) -> str | None:

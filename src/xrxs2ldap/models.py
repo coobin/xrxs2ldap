@@ -28,6 +28,8 @@ class Employee:
     regular_status: str | None = None
     # 离职日期：薪人薪事「离职日期」字段，格式 YYYY-MM-DD
     resign_date: str | None = None
+    # 入职日期：薪人薪事 entryDate 字段，格式 YYYY-MM-DD
+    entry_date: str | None = None
 
 
 @dataclass(slots=True)
