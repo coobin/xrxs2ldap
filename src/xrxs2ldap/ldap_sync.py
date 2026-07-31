@@ -96,15 +96,19 @@ class LdapSyncService:
             (employee, self._match_employee_dn(employee, existing, display_name_counts))
             for employee in employees
         ]
+        resolved_uids = self._assign_uids(employees)
         claimed_dns: set[str] = set()
-
         claimed_uids: set[str] = set()
-        planned_uid_by_dn: dict[str, str] = {}
-        for employee, match in planned_matches:
-            if match.dn is not None:
-                planned_uid_by_dn[match.dn] = employee.username
 
-        for employee, match in sorted(planned_matches, key=lambda item: item[1].priority):
+        def sort_key(item: tuple[Employee, EmployeeDnMatch]):
+            emp, match = item
+            existing_entry = existing.by_dn.get(match.dn) if match.dn else None
+            current_uid = self._first_attr_value(existing_entry, "uid")
+            new_uid = resolved_uids[emp.id]
+            releasing_base = bool(current_uid and current_uid == emp.username and new_uid != emp.username)
+            return (0 if releasing_base else 1, not emp.active, match.priority)
+
+        for employee, match in sorted(planned_matches, key=sort_key):
             dn = match.dn
             if dn is not None and dn in claimed_dns:
                 dn = None
@@ -112,14 +116,7 @@ class LdapSyncService:
                 continue
 
             existing_entry = existing.by_dn.get(dn) if dn is not None else None
-            uid = self._resolve_employee_uid(
-                employee,
-                existing,
-                existing_entry,
-                claimed_uids,
-                dn,
-                planned_uid_by_dn,
-            )
+            uid = resolved_uids[employee.id]
             if dn is None:
                 dn = self._employee_dn_for_uid(uid)
 
@@ -359,6 +356,27 @@ class LdapSyncService:
         if not changes:
             return "unchanged"
 
+        # If DN starts with uid= and uid attribute changes, rename the RDN first
+        if dn.startswith("uid=") and "uid" in changes:
+            desired_uid = attributes["uid"][0]
+            current_rdn = dn.split(",", 1)[0]
+            desired_rdn = f"uid={escape_rdn(desired_uid)}"
+            if current_rdn != desired_rdn:
+                parent_dn = dn.split(",", 1)[1]
+                new_dn = f"{desired_rdn},{parent_dn}"
+                if self.settings.dry_run:
+                    print(f"DRY-RUN rename {dn} -> {desired_rdn}")
+                else:
+                    if not connection.modify_dn(dn, desired_rdn):
+                        raise RuntimeError(f"Failed to rename {dn} to {desired_rdn}: {connection.result}")
+                    self._log_change(
+                        action="renamed RDN",
+                        label=log_label,
+                        dn=dn,
+                        field_names=["uid"],
+                    )
+                dn = new_dn
+
         if self.settings.dry_run:
             print(f"DRY-RUN modify {dn}: {changes}")
         else:
@@ -596,6 +614,42 @@ class LdapSyncService:
 
         return True
 
+    def _assign_uids(self, employees: list[Employee]) -> dict[str, str]:
+        by_username: dict[str, list[Employee]] = defaultdict(list)
+        for emp in employees:
+            by_username[emp.username].append(emp)
+
+        assigned_uids: dict[str, str] = {}
+        used_uids: set[str] = set()
+
+        for base_uid in sorted(by_username.keys()):
+            emps = by_username[base_uid]
+            # Active employees first, then by entry_date (newer first), then by id
+            emps.sort(key=lambda e: (
+                not e.active,
+                e.entry_date or "",
+                e.id
+            ))
+
+            for idx, emp in enumerate(emps):
+                if idx == 0 and emp.active:
+                    candidate = base_uid
+                else:
+                    suffix = emp.work_number or emp.id[:8]
+                    candidate = f"{base_uid}-{suffix}"
+
+                final_uid = candidate
+                counter = 2
+                while final_uid in used_uids:
+                    suffix = emp.work_number or emp.id[:8]
+                    final_uid = f"{base_uid}-{suffix}-{counter}"
+                    counter += 1
+
+                used_uids.add(final_uid)
+                assigned_uids[emp.id] = final_uid
+
+        return assigned_uids
+
     def _resolve_employee_uid(
         self,
         employee: Employee,
@@ -614,7 +668,7 @@ class LdapSyncService:
         if base_uid not in claimed_uids and self._uid_will_be_released(base_uid, uid_matches, dn, planned_uid_by_dn):
             return base_uid
 
-        suffix = employee.id[:8]
+        suffix = employee.work_number or employee.id[:8]
         candidate = f"{base_uid}-{suffix}"
         counter = 2
         while candidate in claimed_uids or existing.by_uid.get(candidate):
