@@ -53,6 +53,7 @@ class LdapSyncService:
             employee_dns, department_members = self._sync_employees(
                 connection,
                 snapshot.employees,
+                snapshot.departments,
                 stats,
             )
             self._sync_department_groups(connection, snapshot.departments, department_members, stats)
@@ -80,11 +81,13 @@ class LdapSyncService:
         self,
         connection: Connection,
         employees: list[Employee],
+        departments: list[Department],
         stats: SyncStats,
     ) -> tuple[dict[str, str], dict[str, list[str]]]:
         employee_dns: dict[str, str] = {}
         department_members: dict[str, list[str]] = defaultdict(list)
         by_employee_id = {employee.id: employee for employee in employees}
+        by_department_id = {department.id: department for department in departments}
         display_name_counts: dict[str, int] = defaultdict(int)
         for employee in employees:
             display_name_counts[employee.display_name] += 1
@@ -125,7 +128,7 @@ class LdapSyncService:
             employee_dns[employee.id] = dn
             if employee.department_id and employee.active:
                 department_members[employee.department_id].append(uid)
-            attrs = self._employee_attributes(employee, by_employee_id, existing_entry, uid)
+            attrs = self._employee_attributes(employee, by_employee_id, by_department_id, existing_entry, uid)
             changed = self._upsert_entry(
                 connection,
                 dn,
@@ -215,6 +218,7 @@ class LdapSyncService:
         self,
         employee: Employee,
         by_employee_id: dict[str, Employee],
+        by_department_id: dict[str, Department],
         existing_entry,
         uid: str,
     ) -> dict[str, list[str]]:
@@ -245,7 +249,7 @@ class LdapSyncService:
             "cn": [cn],
             "sn": [surname],
             "uid": [uid],
-            "employeeNumber": [employee.id],
+            "employeeNumber": [employee.work_number or employee.id],
             "givenName": [given_name],
             "displayName": [display_name],
             "employeeType": [employee_type],
@@ -269,8 +273,23 @@ class LdapSyncService:
             desc_parts.append(f"entry:{employee.entry_date}")
         if desc_parts:
             attrs["description"] = [";".join(desc_parts)]
-        if employee.manager_employee_id:
-            manager = by_employee_id.get(employee.manager_employee_id)
+
+        manager_id = None
+        if employee.department_id:
+            dept = by_department_id.get(employee.department_id)
+            while dept:
+                if dept.manager_employee_id:
+                    manager_id = dept.manager_employee_id
+                    break
+                if dept.parent_id:
+                    dept = by_department_id.get(dept.parent_id)
+                else:
+                    break
+        if not manager_id:
+            manager_id = employee.manager_employee_id
+
+        if manager_id:
+            manager = by_employee_id.get(manager_id)
             if manager:
                 attrs["manager"] = [self._employee_dn(manager.display_name)]
         return attrs
@@ -524,6 +543,11 @@ class LdapSyncService:
         existing: ExistingEmployeeIndex,
         display_name_counts: dict[str, int],
     ) -> EmployeeDnMatch:
+        if employee.work_number:
+            current_dn = existing.by_employee_number.get(employee.work_number)
+            if current_dn:
+                return EmployeeDnMatch(dn=current_dn, priority=0)
+
         current_dn = existing.by_employee_number.get(employee.id)
         if current_dn:
             return EmployeeDnMatch(dn=current_dn, priority=0)
