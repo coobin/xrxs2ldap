@@ -16,6 +16,7 @@ class SyncStats:
     employees_created: int = 0
     employees_updated: int = 0
     employees_archived: int = 0
+    employees_deleted: int = 0
     groups_created: int = 0
     groups_updated: int = 0
 
@@ -56,9 +57,10 @@ class LdapSyncService:
                 snapshot.departments,
                 stats,
             )
+            synced_dns = set(employee_dns.values())
             self._sync_department_groups(connection, snapshot.departments, department_members, stats)
             if self.settings.archive_missing:
-                self._archive_missing_employees(connection, employee_dns, stats)
+                self._delete_missing_employees(connection, synced_dns, stats)
             return stats
         finally:
             connection.unbind()
@@ -291,36 +293,39 @@ class LdapSyncService:
                 attrs["manager"] = [self._employee_dn(manager.display_name)]
         return attrs
 
-    def _archive_missing_employees(
+    def _delete_missing_employees(
         self,
         connection: Connection,
-        current_dns: dict[str, str],
+        synced_dns: set[str],
         stats: SyncStats,
     ) -> None:
         connection.search(
             search_base=self.settings.people_base_dn,
             search_filter="(objectClass=inetOrgPerson)",
             search_scope=SUBTREE,
-            attributes=["distinguishedName", "employeeNumber", "employeeType"],
+            attributes=["employeeNumber", "uid", "cn"],
         )
-        current_ids = set(current_dns)
         for entry in connection.entries:
-            employee_number = str(entry.employeeNumber) if "employeeNumber" in entry else None
-            if not employee_number or employee_number in current_ids:
-                continue
             dn = entry.entry_dn
-            changes = {"employeeType": [(MODIFY_REPLACE, ["inactive"])]}
+            if dn in synced_dns:
+                continue
+            emp_num = self._first_attr_value(entry, "employeeNumber")
+            if not emp_num:
+                # Skip entries without employeeNumber (service/admin accounts)
+                continue
+            display = self._first_attr_value(entry, "cn") or self._first_attr_value(entry, "uid") or dn
             if self.settings.dry_run:
-                print(f"DRY-RUN archive missing employee {employee_number} -> {dn}")
+                print(f"DRY-RUN delete missing employee {display} (employeeNumber={emp_num}) -> {dn}")
             else:
-                connection.modify(dn, changes)
+                if not connection.delete(dn):
+                    raise RuntimeError(f"Failed to delete {dn}: {connection.result}")
                 self._log_change(
-                    action="archived employee",
-                    label=employee_number,
+                    action="deleted employee",
+                    label=f"{display} (employeeNumber={emp_num})",
                     dn=dn,
-                    field_names=["employeeType"],
+                    field_names=[],
                 )
-            stats.employees_archived += 1
+            stats.employees_deleted += 1
 
     def _ensure_entry(
         self,
