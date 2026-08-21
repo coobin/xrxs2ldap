@@ -19,6 +19,7 @@ class SyncStats:
     employees_deleted: int = 0
     groups_created: int = 0
     groups_updated: int = 0
+    groups_renamed: int = 0
 
 
 @dataclass(slots=True)
@@ -161,11 +162,20 @@ class LdapSyncService:
         ):
             group_name = self._department_group_name(department, departments_by_id, name_counts)
             group_dn = self._department_group_dn(department, departments_by_id, name_counts)
+            group_dn, renamed = self._ensure_department_group_dn(
+                connection,
+                group_dn,
+                group_name,
+                department.id,
+            )
+            if renamed:
+                stats.groups_renamed += 1
             changed = self._upsert_department_group(
                 connection,
                 group_dn,
                 group_name,
                 department.id,
+                department.parent_id,
                 department_members.get(department.id, []),
             )
             if changed == "created":
@@ -173,33 +183,104 @@ class LdapSyncService:
             elif changed == "updated":
                 stats.groups_updated += 1
 
+    def _ensure_department_group_dn(
+        self,
+        connection: Connection,
+        desired_dn: str,
+        group_name: str,
+        department_id: str,
+    ) -> tuple[str, bool]:
+        """Keep a department group's DN aligned after a rename or re-parenting.
+
+        The first metadata sync may find an existing group at its expected DN.
+        Later HR changes are resolved by the stable department ID stored in
+        description, so subscriptions do not follow a mutable department name.
+        """
+        if connection.search(desired_dn, "(objectClass=*)", attributes=["objectClass"], search_scope=BASE):
+            return desired_dn, False
+
+        connection.search(
+            self.settings.groups_base_dn,
+            "(objectClass=posixGroup)",
+            search_scope=SUBTREE,
+            attributes=["description"],
+        )
+        matches = [
+            entry.entry_dn
+            for entry in connection.entries
+            if self._department_id_from_description(entry) == department_id
+        ]
+        if not matches:
+            return desired_dn, False
+
+        current_dn = matches[0]
+        desired_rdn, desired_parent = desired_dn.split(",", 1)
+        log_label = f"group {group_name} ({department_id})"
+        if self.settings.dry_run:
+            print(f"DRY-RUN rename {current_dn} -> {desired_dn}")
+        else:
+            if not connection.modify_dn(
+                current_dn,
+                desired_rdn,
+                delete_old_dn=True,
+                new_superior=desired_parent,
+            ):
+                raise RuntimeError(
+                    f"Failed to move department group {current_dn} to {desired_dn}: {connection.result}"
+                )
+            self._log_change(
+                action="renamed department group",
+                label=log_label,
+                dn=f"{current_dn} -> {desired_dn}",
+                field_names=["cn", "parent"],
+            )
+        return (current_dn if self.settings.dry_run else desired_dn), True
+
     def _upsert_department_group(
         self,
         connection: Connection,
         dn: str,
         group_name: str,
         department_id: str,
+        parent_department_id: str | None,
         member_uids: list[str],
     ) -> str:
         attrs = {
             "cn": [group_name],
             "gidNumber": [self._department_gid_number(department_id)],
+            "description": self._department_group_description(
+                department_id,
+                parent_department_id,
+            ),
         }
         if member_uids:
             attrs["memberUid"] = member_uids
 
         log_label = f"group {group_name} ({department_id})"
-        if not connection.search(dn, "(objectClass=*)", attributes=["memberUid"], search_scope=BASE):
+        if not connection.search(
+            dn,
+            "(objectClass=*)",
+            attributes=["memberUid", "description", "gidNumber"],
+            search_scope=BASE,
+        ):
             self._add_entry(connection, dn, ["top", "posixGroup"], attrs, log_label)
             return "created"
 
         entry = connection.entries[0]
         existing = sorted(str(value) for value in entry["memberUid"].values) if "memberUid" in entry else []
         expected = sorted(member_uids)
-        if existing == expected:
+        existing_description = sorted(str(value) for value in entry["description"].values) if "description" in entry else []
+        expected_description = sorted(attrs["description"])
+        existing_gid = sorted(str(value) for value in entry["gidNumber"].values) if "gidNumber" in entry else []
+        expected_gid = sorted(attrs["gidNumber"])
+        if existing == expected and existing_description == expected_description and existing_gid == expected_gid:
             return "unchanged"
 
-        changes = {"memberUid": [(MODIFY_REPLACE, member_uids)]}
+        changes = {
+            "memberUid": [(MODIFY_REPLACE, member_uids)],
+            "description": [(MODIFY_REPLACE, attrs["description"])],
+            "gidNumber": [(MODIFY_REPLACE, attrs["gidNumber"])],
+        }
         if self.settings.dry_run:
             print(f"DRY-RUN modify {dn}: {changes}")
         else:
@@ -209,9 +290,31 @@ class LdapSyncService:
                 action="updated",
                 label=log_label,
                 dn=dn,
-                field_names=["memberUid"],
+                field_names=sorted(changes),
             )
         return "updated"
+
+    def _department_group_description(
+        self,
+        department_id: str,
+        parent_department_id: str | None,
+    ) -> list[str]:
+        return [
+            "xrxsManaged=true",
+            f"xrxsDepartmentId={department_id}",
+            f"xrxsParentDepartmentId={parent_department_id or ''}",
+        ]
+
+    def _department_id_from_description(self, entry: object) -> str | None:
+        if entry is None or "description" not in entry:
+            return None
+        for value in entry["description"].values:
+            text = str(value).strip()
+            if text.startswith("xrxsDepartmentId="):
+                department_id = text.split("=", 1)[1].strip()
+                if department_id:
+                    return department_id
+        return None
 
     def _employee_attributes(
         self,

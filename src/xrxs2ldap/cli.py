@@ -93,6 +93,7 @@ def _run_sync_once(adapter, settings) -> None:
                 "employees_deleted": stats.employees_deleted,
                 "groups_created": stats.groups_created,
                 "groups_updated": stats.groups_updated,
+                "groups_renamed": stats.groups_renamed,
                 "dry_run": settings.dry_run,
             },
         )
