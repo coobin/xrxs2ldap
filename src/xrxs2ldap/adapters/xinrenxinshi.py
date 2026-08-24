@@ -89,6 +89,10 @@ class XinrenxinshiAdapter(HrAdapter):
             self._optional_str(fields.get("离职日期"))
             or self._optional_str(fields.get("最后工作日"))
         )
+        regularization_date = (
+            self._optional_str(fields.get("转正日期"))
+            or self._optional_str(fields.get("非正式转正式日期"))
+        )
         entry_date = self._optional_str(item.get("entryDate"))
 
         return Employee(
@@ -105,6 +109,7 @@ class XinrenxinshiAdapter(HrAdapter):
             work_number=work_number,
             active=int(item.get("status", 0)) == 0,
             regular_status=self._optional_str(fields.get("转正状态")),
+            regularization_date=regularization_date,
             resign_date=resign_date,
             entry_date=entry_date,
         )

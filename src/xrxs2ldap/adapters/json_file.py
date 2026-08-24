@@ -44,6 +44,7 @@ class JsonFileAdapter(HrAdapter):
                 phone=item.get("phone"),
                 active=bool(item.get("active", True)),
                 regular_status=item.get("regular_status"),
+                regularization_date=item.get("regularization_date"),
             )
             for item in payload.get("employees", [])
         ]

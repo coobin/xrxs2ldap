@@ -373,6 +373,8 @@ class LdapSyncService:
             desc_parts.append(f"resign:{employee.resign_date}")
         if employee.entry_date:
             desc_parts.append(f"entry:{employee.entry_date}")
+        if employee.regularization_date:
+            desc_parts.append(f"regularization:{employee.regularization_date}")
         if desc_parts:
             attrs["description"] = [";".join(desc_parts)]
 
