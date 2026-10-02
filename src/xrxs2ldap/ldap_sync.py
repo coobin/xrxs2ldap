@@ -116,7 +116,8 @@ class LdapSyncService:
             if dn is not None and dn in claimed_dns:
                 dn = None
             if dn is None and not employee.active:
-                continue
+                if not self._is_recent_resigned(employee):
+                    continue
 
             existing_entry = existing.by_dn.get(dn) if dn is not None else None
             uid = resolved_uids[employee.id]
@@ -125,23 +126,30 @@ class LdapSyncService:
 
             claimed_dns.add(dn)
             claimed_uids.add(uid)
-            employee_dns[employee.id] = dn
             if employee.department_id and employee.active:
                 department_members[employee.department_id].append(uid)
             attrs = self._employee_attributes(employee, by_employee_id, by_department_id, existing_entry, uid)
-            changed = self._upsert_entry(
+            changed, final_dn = self._upsert_entry(
                 connection,
                 dn,
                 ["top", "person", "organizationalPerson", "inetOrgPerson"],
                 attrs,
                 log_label=f"employee {attrs['displayName'][0]} (uid={uid}, id={employee.id})",
             )
+            if final_dn != dn:
+                claimed_dns.discard(dn)
+                claimed_dns.add(final_dn)
+                existing.by_dn.pop(dn, None)
+            employee_dns[employee.id] = final_dn
             if changed == "created":
                 stats.employees_created += 1
-                existing.by_dn[dn] = None
-                existing.by_employee_number[employee.id] = dn
+                existing.by_dn[final_dn] = None
+                existing.by_employee_number[employee.id] = final_dn
             elif changed == "updated":
                 stats.employees_updated += 1
+                if final_dn != dn:
+                    existing.by_dn[final_dn] = None
+                    existing.by_employee_number[employee.id] = final_dn
         return employee_dns, {key: sorted(set(value)) for key, value in department_members.items()}
 
     def _sync_department_groups(
@@ -443,6 +451,16 @@ class LdapSyncService:
             return
         self._add_entry(connection, dn, object_classes, attributes)
 
+    def _is_recent_resigned(self, employee: Employee) -> bool:
+        if not employee.resign_date:
+            return False
+        try:
+            from datetime import date, timedelta
+            resign_d = date.fromisoformat(employee.resign_date)
+            return resign_d >= date.today() - timedelta(days=90)
+        except ValueError:
+            return False
+
     def _upsert_entry(
         self,
         connection: Connection,
@@ -450,10 +468,10 @@ class LdapSyncService:
         object_classes: list[str],
         attributes: dict[str, list[str]],
         log_label: str,
-    ) -> str:
+    ) -> tuple[str, str]:
         if not connection.search(dn, "(objectClass=*)", attributes=list(attributes), search_scope=BASE):
             self._add_entry(connection, dn, object_classes, attributes, log_label)
-            return "created"
+            return "created", dn
 
         entry = connection.entries[0]
         changes: dict[str, list[tuple[int, list[str]]]] = {}
@@ -463,9 +481,7 @@ class LdapSyncService:
             if existing != expected:
                 changes[attr] = [(MODIFY_REPLACE, desired)]
 
-        if not changes:
-            return "unchanged"
-
+        final_dn = dn
         # If DN starts with uid= and uid attribute changes, rename the RDN first
         if dn.startswith("uid=") and "uid" in changes:
             desired_uid = attributes["uid"][0]
@@ -485,20 +501,23 @@ class LdapSyncService:
                         dn=dn,
                         field_names=["uid"],
                     )
-                dn = new_dn
+                final_dn = new_dn
+
+        if not changes:
+            return "unchanged", final_dn
 
         if self.settings.dry_run:
-            print(f"DRY-RUN modify {dn}: {changes}")
+            print(f"DRY-RUN modify {final_dn}: {changes}")
         else:
-            if not connection.modify(dn, changes):
-                raise RuntimeError(f"Failed to modify {dn}: {connection.result}")
+            if not connection.modify(final_dn, changes):
+                raise RuntimeError(f"Failed to modify {final_dn}: {connection.result}")
             self._log_change(
                 action="updated",
                 label=log_label,
-                dn=dn,
+                dn=final_dn,
                 field_names=sorted(changes),
             )
-        return "updated"
+        return "updated", final_dn
 
     def _add_entry(
         self,
